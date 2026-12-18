@@ -1,0 +1,57 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "llm-gateway"
+version = "0.1.0"
+description = "One OpenAI-compatible endpoint in front of many LLM providers, with budgets, rate limits and failover."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+dependencies = [
+  "anthropic>=2.23,<3",
+  "fastapi>=0.168,<1",
+  "httpx>=0.29,<1",
+  "httpx2>=2.18,<3",
+  "prometheus-client>=0.27,<1",
+  "pydantic>=2.14,<3",
+  "python-dotenv>=1.2,<2",
+  "pyyaml>=6,<7",
+  "uvicorn>=0.58,<1",
+]
+
+[project.optional-dependencies]
+dev = [
+  "mypy>=2.5,<3",
+  "pytest>=9,<10",
+  "pytest-cov>=7,<8",
+  "pytest-xdist>=3,<4",
+  "ruff>=0.17,<1",
+  "types-PyYAML",
+]
+
+[project.scripts]
+llm-gateway = "llm_gateway.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/llm_gateway"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 110
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "ASYNC", "S", "RUF"]
+ignore = ["S311"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S"]
+"scripts/*" = ["S"]
+
+[tool.mypy]
+strict = true
+files = ["src"]

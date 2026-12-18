@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.env
+gateway.yaml
+*.db
+*.db-shm
+*.db-wal
+dist/

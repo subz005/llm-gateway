@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LLM gateway</title>
+  <link rel="stylesheet" href="/dashboard.css">
+</head>
+<body>
+  <header>
+    <h1>LLM gateway</h1>
+    <button id="sign-out" class="quiet" hidden>Sign out</button>
+  </header>
+
+  <main id="sign-in">
+    <form id="sign-in-form">
+      <label for="admin-key">Admin key</label>
+      <input id="admin-key" type="password" autocomplete="off" required>
+      <button>Sign in</button>
+      <p id="sign-in-error" class="error" role="alert"></p>
+    </form>
+  </main>
+
+  <main id="content" hidden>
+    <section aria-labelledby="providers-title">
+      <h2 id="providers-title">Providers</h2>
+      <ul id="providers"></ul>
+    </section>
+
+    <section aria-labelledby="keys-title">
+      <h2 id="keys-title">Keys</h2>
+      <div class="scroll"><table>
+        <thead><tr><th>Name</th><th>Routes</th><th>Limits</th><th>Spent this month</th><th></th></tr></thead>
+        <tbody id="keys"></tbody>
+      </table></div>
+      <form id="new-key-form">
+        <div><label for="key-name">Name</label><input id="key-name" maxlength="100" required></div>
+        <div><label for="key-budget">Monthly budget ($)</label><input id="key-budget" type="number" min="0" step="any" placeholder="No limit"></div>
+        <div><label for="key-rpm">Requests per minute</label><input id="key-rpm" type="number" min="1" placeholder="No limit"></div>
+        <div><label for="key-tpm">Tokens per minute</label><input id="key-tpm" type="number" min="1" placeholder="No limit"></div>
+        <button>Create key</button>
+      </form>
+      <p id="new-key-result" role="status"></p>
+    </section>
+
+    <section aria-labelledby="requests-title">
+      <h2 id="requests-title">Recent requests</h2>
+      <div class="scroll"><table>
+        <thead><tr><th>Time</th><th>Key</th><th>Route</th><th>Path taken</th><th class="number">Tokens in / out</th><th class="number">Cost</th><th class="number">Time taken</th></tr></thead>
+        <tbody id="requests"></tbody>
+      </table></div>
+      <p id="no-requests" class="muted" hidden>No requests yet. They appear here a few seconds after they finish.</p>
+    </section>
+  </main>
+  <script src="/dashboard.js"></script>
+</body>
+</html>

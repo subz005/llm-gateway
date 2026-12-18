@@ -1,0 +1,47 @@
+# Copy to gateway.yaml. As it stands this is free: it only talks to a model on your own machine.
+
+database: gateway.db
+retries_per_deployment: 1
+breaker:
+  failure_threshold: 3 # failures in a row before a deployment is skipped
+  cooldown_s: 30 # how long it is skipped for
+
+deployments:
+  # Any OpenAI-compatible server: llama.cpp (port 8080), Ollama (11434), vLLM (8000)...
+  local-qwen:
+    provider: openai
+    base_url: http://127.0.0.1:8080/v1/
+    model: qwen
+    input_usd_per_mtok: 0
+    output_usd_per_mtok: 0
+    first_token_timeout_s: 120
+    timeout_s: 300
+    supports: [json_object, json_schema, tools]
+
+  # Paid providers. Uncomment, add the key to .env, and check the price: prices change.
+  # gpt-mini:
+  #   provider: openai
+  #   base_url: https://api.openai.com/v1/
+  #   api_key_env: OPENAI_API_KEY
+  #   model: gpt-5.4-mini
+  #   max_tokens_param: max_completion_tokens
+  #   input_usd_per_mtok: 0.75
+  #   output_usd_per_mtok: 4.50
+  #   supports: [json_object, json_schema, tools]
+  # claude-opus:
+  #   provider: anthropic
+  #   api_key_env: ANTHROPIC_API_KEY
+  #   model: claude-opus-5-5
+  #   default_max_tokens: 4096
+  #   input_usd_per_mtok: 4
+  #   output_usd_per_mtok: 20
+  #   supports: [json_schema]
+
+routes:
+  local:
+    deployments: [local-qwen]
+  # With paid providers on, this route prefers Claude, falls back to OpenAI, then to your own model,
+  # and goes straight to your own model once a key's budget is used up.
+  # smart:
+  #   deployments: [claude-opus, gpt-mini, local-qwen]
+  #   downgrade_when_over_budget: true
