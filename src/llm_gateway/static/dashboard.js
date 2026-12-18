@@ -32,7 +32,7 @@ function dollars(value) {
 }
 
 const STATES = {
-  closed: ["Healthy", "ok"],
+  closed: ["Ready", "ok"],
   open: ["Down, being skipped", "bad"],
   half_open: ["Trying again", "muted"],
 };
@@ -106,10 +106,22 @@ function showRequests(requests) {
   }));
 }
 
+function showSummary(keys, usage) {
+  const active = keys.filter((key) => !key.revoked_at);
+  const uncapped = active.some((key) => key.monthly_budget_usd === null);
+  const left = active.reduce((sum, key) => sum + Math.max(0, key.monthly_budget_usd - key.spent_usd), 0);
+  const answered = usage.reduce((sum, day) => sum + day.requests - day.errors, 0);
+  const free = usage.filter((day) => day.cost_usd === 0).reduce((sum, day) => sum + day.requests - day.errors, 0);
+  $("spent").textContent = dollars(keys.reduce((sum, key) => sum + key.spent_usd, 0));
+  $("at-risk").textContent = uncapped ? "No limit: a key has no budget" : dollars(left);
+  $("free").textContent = `${free} of ${answered}`;
+}
+
 async function refresh() {
-  const [providers, keys, requests] = await Promise.all([
-    api("/deployments"), api("/keys"), api("/requests?limit=50"),
+  const [providers, keys, requests, usage] = await Promise.all([
+    api("/deployments"), api("/keys"), api("/requests?limit=50"), api("/usage?days=30"),
   ]);
+  showSummary(keys, usage);
   showProviders(providers);
   showKeys(keys);
   showRequests(requests);

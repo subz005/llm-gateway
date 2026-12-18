@@ -247,11 +247,13 @@ def test_client_leaving_stops_the_provider_and_settles_the_bill(world: World) ->
     world.primary.chunk_delay = 0.02
     key = world.new_key(monthly_budget_usd=10)
     body = {"model": "smart", "messages": [{"role": "user", "content": "Hi"}], "stream": True}
-    with httpx.Client(base_url=world.url) as client:
-        with client.stream("POST", "/v1/chat/completions", json=body, headers=key) as response:
-            lines = response.iter_lines()
-            for _ in range(5):
-                next(lines)
+    with (
+        httpx.Client(base_url=world.url) as client,
+        client.stream("POST", "/v1/chat/completions", json=body, headers=key) as response,
+    ):
+        lines = response.iter_lines()
+        for _ in range(5):
+            next(lines)
     wait_for(lambda: bool(world.ledger()))
     wait_for(lambda: world.primary.streams_cancelled == 1)
     row = world.ledger()[0]
@@ -396,7 +398,7 @@ def test_admin_input_is_checked(world: World) -> None:
 
 
 def test_dashboard_is_served_with_its_assets(world: World) -> None:
-    page = world.client.get("/dashboard")
+    page = world.client.get("/", follow_redirects=True)
     assert page.status_code == 200
     assert "default-src 'none'" in page.headers["content-security-policy"]
     for kind in ("js", "css"):

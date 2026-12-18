@@ -17,6 +17,9 @@ h1 { font-size: 18px; margin: 0; }
 h2 { font-size: 16px; margin: 0 0 12px; }
 main { max-width: 1120px; margin: 0 auto; padding: 28px 24px 64px; }
 section { margin-bottom: 40px; }
+#summary { display: flex; flex-wrap: wrap; gap: 16px 56px; margin: 0 0 36px; }
+#summary dt { font-size: 13px; color: var(--muted); }
+#summary dd { margin: 0; font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
 #sign-in-form { display: grid; gap: 8px; max-width: 320px; margin: 12vh auto 0; }
 input { font: inherit; color: inherit; width: 100%; padding: 7px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
 label { font-size: 13px; color: var(--muted); }

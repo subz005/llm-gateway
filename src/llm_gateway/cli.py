@@ -32,10 +32,13 @@ def main() -> None:
     create.add_argument("--budget", type=Decimal, help="dollars per calendar month (UTC)")
 
     args = parser.parse_args()
-    load_dotenv()
     if not args.config.exists():
         parser.error(f"{args.config} not found. Copy gateway.example.yaml to gateway.yaml to start.")
+    # .env and the database live next to the config file, wherever the command is run from.
+    folder = args.config.resolve().parent
+    load_dotenv(folder / ".env")
     config = load_config(args.config)
+    config = config.model_copy(update={"database": str(folder / config.database)})
 
     if args.command == "create-key":
         unknown = set(args.route or []) - set(config.routes)
