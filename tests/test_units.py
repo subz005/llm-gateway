@@ -259,6 +259,21 @@ def test_a_second_gateway_cannot_take_the_database(tmp_path: Path) -> None:
     assert after.remaining_nano(key) == 1000
 
 
+def test_forgetting_old_requests_leaves_budgets_alone(tmp_path: Path) -> None:
+    now = [datetime(2026, 3, 1, tzinfo=UTC)]
+    store = Store(str(tmp_path / "g.db"), now=lambda: now[0])
+    key = make_key(store, budget=1000)
+    store.settle(store.reserve(key, 100), record(key, 100, "old"))
+    now[0] = datetime(2026, 3, 31, tzinfo=UTC)
+    store.settle(store.reserve(key, 100), record(key, 100, "new"))
+    assert store.forget_requests(31) == 0
+    now[0] = datetime(2026, 4, 2, tzinfo=UTC)
+    assert store.forget_requests(31) == 1
+    assert [r["id"] for r in store.recent_requests(10)] == ["new"]
+    now[0] = datetime(2026, 3, 31, tzinfo=UTC)
+    assert store.remaining_nano(key) == 800
+
+
 def test_key_secrets_are_not_stored(tmp_path: Path) -> None:
     path = tmp_path / "g.db"
     store = Store(str(path))

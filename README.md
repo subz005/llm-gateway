@@ -99,7 +99,7 @@ docker run -d --name gateway --restart unless-stopped -p 127.0.0.1:8000:8000 \
 pytest -n 4
 ```
 
-The 98 tests run the gateway against fake providers over real HTTP connections, so timeouts, dropped connections and
+The 102 tests run the gateway against fake providers over real HTTP connections, so timeouts, dropped connections and
 clients that hang up are the real thing. It has also been run against a local Qwen model with the official OpenAI client.
 The Claude and OpenAI adapters have been tested against fakes of those APIs, not against the paid services.
 
@@ -117,7 +117,7 @@ provider:
   refuses to start, as it would upset the budgets of the first. Running several would need a shared store such as Redis.
 - If the database fails just after an answer arrives, that answer's reservation stays held until a restart. The key can
   then spend less than its budget, never more.
-- The ledger keeps every request, refused ones included, and is never trimmed.
+- The ledger keeps every request, refused ones included, unless you set `keep_requests_days`.
 - Budgets rest on a token estimate that is high on purpose. Text that packs unusually many tokens into few characters
   could still go slightly over on a single request.
 - A request that times out may still be charged by the provider. The gateway can't see that, so it isn't in the ledger.

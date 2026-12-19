@@ -7,6 +7,7 @@ import sqlite3
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -14,8 +15,11 @@ import httpx
 import pytest
 from prometheus_client.parser import text_string_to_metric_families
 
-from conftest import World
+from conftest import ADMIN_KEY, World
+from fakes import Server
+from llm_gateway.app import create_app
 from llm_gateway.cli import main
+from llm_gateway.store import RequestRecord, Store
 
 
 def read_stream(world: World, key: dict[str, str], model: str = "smart", **options: Any) -> list[Any]:
@@ -434,6 +438,22 @@ def test_the_command_line_checks_keys_too(
     monkeypatch.setattr("sys.argv", [*command, "--budget", "3"])
     main()
     assert capsys.readouterr().out.startswith("gw-")
+
+
+def test_old_requests_are_deleted_at_startup(
+    world: World, servers: Callable[[Any], Server], tmp_path: Path
+) -> None:
+    database = str(tmp_path / "old.db")
+    store = Store(database, now=lambda: datetime(2020, 1, 1, tzinfo=UTC))
+    key_id, _ = store.create_key("k")
+    store.settle(None, RequestRecord("old", key_id, "smart", "d", 200, "ok", [], 1, 1, False, 5, 5))
+    store.close()
+    config = world.app.state.gateway.config.model_copy(
+        update={"database": database, "keep_requests_days": 31}
+    )
+    app = create_app(config, ADMIN_KEY)
+    servers(app)
+    wait_for(lambda: app.state.gateway.store.recent_requests(10) == [])
 
 
 def test_metrics_carry_no_key_names(world: World) -> None:

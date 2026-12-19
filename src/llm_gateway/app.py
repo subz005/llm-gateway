@@ -424,6 +424,15 @@ async def dashboard_asset(kind: str) -> FileResponse:
     return FileResponse(_STATIC / f"dashboard.{kind}", headers=_PAGE_HEADERS)
 
 
+async def _trim_daily(store: Store, days: int) -> None:
+    while True:
+        try:
+            store.forget_requests(days)
+        except sqlite3.Error:
+            log.exception("old requests could not be deleted")
+        await asyncio.sleep(24 * 60 * 60)
+
+
 def create_app(
     config: GatewayConfig,
     admin_key: str,
@@ -438,7 +447,11 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         store.take_over()
+        days = config.keep_requests_days
+        trimming = asyncio.create_task(_trim_daily(store, days)) if days else None
         yield
+        if trimming:
+            trimming.cancel()
         await asyncio.gather(*(provider.aclose() for provider in providers.values()))
         store.close()
 

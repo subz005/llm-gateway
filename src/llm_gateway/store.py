@@ -18,7 +18,7 @@ import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from .errors import GatewayError
@@ -254,6 +254,12 @@ class Store:
             raise RuntimeError(f"another gateway is already using {self._path}") from error
         with self._transaction() as db:
             db.execute("UPDATE spend SET reserved_nano = 0")
+
+    def forget_requests(self, older_than_days: int) -> int:
+        """Delete old ledger rows. Budgets don't change: monthly spend is kept in a table of its own."""
+        cutoff = (self._now() - timedelta(days=older_than_days)).isoformat()
+        with self._transaction() as db:
+            return db.execute("DELETE FROM requests WHERE created_at < ?", (cutoff,)).rowcount
 
     def recent_requests(self, limit: int) -> list[dict[str, Any]]:
         rows = self._read(

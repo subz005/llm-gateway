@@ -1,6 +1,7 @@
 # Copy to gateway.yaml. As it stands this is free: it only talks to a model on your own machine.
 
 database: gateway.db
+# keep_requests_days: 90 # delete older requests from the history (31 or more; budgets are not affected)
 retries_per_deployment: 1
 breaker:
   failure_threshold: 3 # failures in a row before a deployment is skipped

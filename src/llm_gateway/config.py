@@ -74,6 +74,7 @@ class Breaker(Strict):
 
 class GatewayConfig(Strict):
     database: str = "gateway.db"
+    keep_requests_days: int | None = Field(default=None, ge=31)  # the dashboard shows the last 30
     retries_per_deployment: int = Field(default=1, ge=0, le=5)
     breaker: Breaker = Breaker()
     deployments: dict[str, Deployment] = Field(min_length=1)
