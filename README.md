@@ -97,7 +97,7 @@ docker run -d --name gateway --restart unless-stopped -p 127.0.0.1:8000:8000 \
 pytest -n 4
 ```
 
-The 96 tests run the gateway against fake providers over real HTTP connections, so timeouts, dropped connections and
+The 98 tests run the gateway against fake providers over real HTTP connections, so timeouts, dropped connections and
 clients that hang up are the real thing. It has also been run against a local Qwen model with the official OpenAI client.
 The Claude and OpenAI adapters have been tested against fakes of those APIs, not against the paid services.
 

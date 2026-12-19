@@ -402,11 +402,13 @@ def test_a_malformed_stream_fails_over(world: World, choices: object) -> None:
     assert text_of(read_stream(world, world.new_key())) == "Backup here!"
 
 
-def test_tools_nested_too_deeply_are_refused(world: World) -> None:
+@pytest.mark.parametrize(("depth", "accepted"), [(20, {200}), (180, {200, 400}), (400, {400})])
+def test_deeply_nested_tools_never_crash_the_gateway(world: World, depth: int, accepted: set[int]) -> None:
+    """Between the extremes, the limit depends on the operating system."""
     tool: dict[str, Any] = {}
-    for _ in range(180):
+    for _ in range(depth):
         tool = {"a": tool}
-    assert world.chat(world.new_key(), tools=[tool]).status_code == 400
+    assert world.chat(world.new_key(), tools=[tool]).status_code in accepted
 
 
 def test_a_broken_database_is_reported(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
