@@ -65,3 +65,29 @@ class RateLimiter:
         bucket = self._buckets.get((key_id, "tokens"))
         if bucket:
             bucket.level = min(bucket.capacity, bucket.level + unused)
+
+
+class Lockout:
+    """Turns an address away for a while after too many wrong admin keys, even if the next one is right."""
+
+    def __init__(
+        self, limit: int = 10, seconds: float = 60, clock: Callable[[], float] = time.monotonic
+    ) -> None:
+        self._limit = limit
+        self._seconds = seconds
+        self._clock = clock
+        self._failures: dict[str, list[float]] = {}
+
+    def check(self, address: str) -> None:
+        start = self._clock() - self._seconds
+        recent = [at for at in self._failures.get(address, []) if at > start]
+        if len(recent) >= self._limit:
+            raise GatewayError(
+                429, "too_many_attempts", "Too many wrong admin keys. Try again later.", recent[0] - start
+            )
+
+    def failed(self, address: str) -> None:
+        now = self._clock()
+        current = {a: times for a, times in self._failures.items() if times[-1] > now - self._seconds}
+        current[address] = [*current.get(address, []), now][-self._limit :]
+        self._failures = current

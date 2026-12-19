@@ -84,6 +84,8 @@ docker run -d --name gateway --restart unless-stopped -p 127.0.0.1:8000:8000 \
 ```
 
 - **HTTPS.** Put a reverse proxy such as Caddy in front, and block `/metrics` and `/admin` from the internet there.
+- **Admin key.** Ten wrong keys in a minute lock that address out of `/admin`. If the proxy runs on another machine or
+  container, set `FORWARDED_ALLOW_IPS` to its address, or every visitor will look like the proxy.
 - **Health.** `/healthz` answers 503 when the database can't be read. Docker checks it too.
 - **Backup.** Safe while the gateway runs:
   `python -c "import sqlite3; sqlite3.connect('data/gateway.db').backup(sqlite3.connect('backup.db'))"`

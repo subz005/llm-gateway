@@ -458,6 +458,16 @@ def test_admin_input_is_checked(world: World) -> None:
         assert "error" in response.json()
 
 
+def test_guessing_the_admin_key_is_stopped(world: World) -> None:
+    def guess(key: str) -> int:
+        return world.client.get("/admin/keys", headers={"authorization": f"Bearer {key}"}).status_code
+
+    client_key = world.new_key()
+    assert [guess(f"guess-{n}") for n in range(12)] == [401] * 10 + [429] * 2
+    assert world.admin("GET", "/keys").status_code == 429
+    assert world.chat(client_key).status_code == 200
+
+
 def test_dashboard_is_served_with_its_assets(world: World) -> None:
     page = world.client.get("/", follow_redirects=True)
     assert page.status_code == 200

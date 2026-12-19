@@ -25,7 +25,7 @@ from starlette.types import Receive, Scope, Send
 
 from .config import GatewayConfig
 from .errors import GatewayError, ProviderError
-from .limits import RateLimiter
+from .limits import Lockout, RateLimiter
 from .metrics import Metrics
 from .providers import Provider, build_provider
 from .router import OpenStream, Router, Trace
@@ -294,7 +294,13 @@ async def list_models(gateway: GatewayDep, key: KeyDep) -> dict[str, Any]:
 
 def _require_admin(request: Request) -> None:
     expected: str = request.app.state.admin_key
-    if not hmac.compare_digest(_bearer(request).encode(), expected.encode()):
+    lockout: Lockout = request.app.state.lockout
+    address = request.client.host if request.client else ""
+    lockout.check(address)
+    given = _bearer(request)
+    if not hmac.compare_digest(given.encode(), expected.encode()):
+        if given:
+            lockout.failed(address)
         raise GatewayError(401, "invalid_admin_key", "The admin key is wrong or missing.")
 
 
@@ -439,6 +445,7 @@ def create_app(
     app = FastAPI(title="LLM gateway", lifespan=lifespan)
     app.state.gateway = Gateway(config, store, providers, sleep)
     app.state.admin_key = admin_key
+    app.state.lockout = Lockout()
 
     @app.exception_handler(GatewayError)
     async def on_gateway_error(_: Request, error: GatewayError) -> JSONResponse:

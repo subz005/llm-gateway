@@ -13,7 +13,7 @@ from pydantic import ValidationError
 from llm_gateway.breaker import CircuitBreaker
 from llm_gateway.config import Deployment, GatewayConfig, load_config
 from llm_gateway.errors import GatewayError
-from llm_gateway.limits import RateLimiter
+from llm_gateway.limits import Lockout, RateLimiter
 from llm_gateway.providers.base import parse_retry_after
 from llm_gateway.schemas import ChatRequest
 from llm_gateway.store import ApiKey, RequestRecord, Store
@@ -71,6 +71,21 @@ def test_keys_do_not_share_limits() -> None:
 
 
 # Circuit breaker
+
+
+def test_wrong_admin_keys_lock_out_one_address_for_a_while() -> None:
+    now = [0.0]
+    lockout = Lockout(limit=3, seconds=60, clock=lambda: now[0])
+    for _ in range(3):
+        lockout.check("a")
+        lockout.failed("a")
+        now[0] += 10
+    with pytest.raises(GatewayError) as error:
+        lockout.check("a")
+    assert (error.value.status, error.value.retry_after) == (429, 30)
+    lockout.check("b")
+    now[0] = 61
+    lockout.check("a")
 
 
 def test_breaker_opens_then_lets_one_trial_through() -> None:
