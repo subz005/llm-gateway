@@ -33,7 +33,7 @@ You need Python 3.12 or newer. The example config is free to run: it only uses a
 ```
 python -m venv .venv
 .venv/Scripts/activate        # on macOS or Linux: source .venv/bin/activate
-pip install -e ".[dev]"
+pip install -c constraints.txt -e ".[dev]"
 cp gateway.example.yaml gateway.yaml
 cp .env.example .env          # then set GATEWAY_ADMIN_KEY in it
 llm-gateway serve
