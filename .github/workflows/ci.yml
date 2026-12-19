@@ -1,0 +1,31 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: pip install -e ".[dev]"
+      - run: ruff check . && ruff format --check .
+      - run: mypy
+      - run: pytest -n 4
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t llm-gateway .
+      - name: The image starts and answers
+        run: |
+          mkdir data && cp gateway.example.yaml data/gateway.yaml && chmod -R 777 data
+          docker run -d --name gw -p 8000:8000 -v "$PWD/data:/data" -e GATEWAY_ADMIN_KEY=only-for-this-ci-run llm-gateway
+          curl --fail --retry 10 --retry-delay 1 --retry-all-errors http://localhost:8000/healthz || (docker logs gw; exit 1)

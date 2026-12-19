@@ -1,0 +1,6 @@
+.git
+.venv
+.env
+*.db*
+gateway.yaml
+tests

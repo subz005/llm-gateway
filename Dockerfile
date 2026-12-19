@@ -1,0 +1,11 @@
+FROM python:3.12-slim
+WORKDIR /app
+COPY pyproject.toml README.md ./
+COPY src ./src
+RUN pip install --no-cache-dir .
+RUN useradd --create-home gateway && mkdir /data && chown gateway /data
+USER gateway
+# Mount a folder at /data that holds gateway.yaml. The database is created beside it.
+ENV GATEWAY_CONFIG=/data/gateway.yaml
+EXPOSE 8000
+CMD ["llm-gateway", "serve", "--host", "0.0.0.0"]
