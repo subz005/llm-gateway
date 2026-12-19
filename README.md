@@ -74,13 +74,30 @@ app.
 **When a client hangs up**, the provider is told to stop, and the part already written is billed as an estimate and
 marked as one.
 
+## Run it on a server
+
+```
+mkdir data && cp gateway.example.yaml data/gateway.yaml
+docker build -t llm-gateway:1 .
+docker run -d --name gateway --restart unless-stopped -p 127.0.0.1:8000:8000 \
+  -v "$PWD/data:/data" --env-file .env llm-gateway:1
+```
+
+- **HTTPS.** Put a reverse proxy such as Caddy in front, and block `/metrics` and `/admin` from the internet there.
+- **Health.** `/healthz` answers 503 when the database can't be read. Docker checks it too.
+- **Backup.** Safe while the gateway runs:
+  `python -c "import sqlite3; sqlite3.connect('data/gateway.db').backup(sqlite3.connect('backup.db'))"`
+- **Upgrade.** Back up, build `llm-gateway:2`, stop and remove the old container, start the new one.
+- **Roll back.** Stop it and start the previous image. If the database is damaged, delete `gateway.db`, `gateway.db-wal`
+  and `gateway.db-shm`, and put the backup in place of `gateway.db`.
+
 ## Tests
 
 ```
 pytest -n 4
 ```
 
-The 80 tests run the gateway against fake providers over real HTTP connections, so timeouts, dropped connections and
+The 96 tests run the gateway against fake providers over real HTTP connections, so timeouts, dropped connections and
 clients that hang up are the real thing. It has also been run against a local Qwen model with the official OpenAI client.
 The Claude and OpenAI adapters have been tested against fakes of those APIs, not against the paid services.
 
@@ -94,8 +111,11 @@ provider:
 
 ## Limits
 
-- It runs as one process, because rate limits and provider health are kept in memory. Running several copies would need
-  those moved to something shared, such as Redis. Budgets are already safe, as they live in the database.
+- It runs as one process, because rate limits and provider health are kept in memory. A second copy on the same database
+  refuses to start, as it would upset the budgets of the first. Running several would need a shared store such as Redis.
+- If the database fails just after an answer arrives, that answer's reservation stays held until a restart. The key can
+  then spend less than its budget, never more.
+- The ledger keeps every request, refused ones included, and is never trimmed.
 - Budgets rest on a token estimate that is high on purpose. Text that packs unusually many tokens into few characters
   could still go slightly over on a single request.
 - A request that times out may still be charged by the provider. The gateway can't see that, so it isn't in the ledger.

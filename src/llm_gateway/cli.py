@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 from decimal import Decimal
 from pathlib import Path
 
 import uvicorn
 from dotenv import load_dotenv
+from pydantic import ValidationError
 
-from .app import MIN_ADMIN_KEY_LENGTH, NANO, create_app
+from .app import MIN_ADMIN_KEY_LENGTH, NewKey, add_key, create_app, describe
 from .config import load_config
+from .errors import GatewayError
 from .store import Store
 
 
@@ -41,18 +44,27 @@ def main() -> None:
     config = config.model_copy(update={"database": str(folder / config.database)})
 
     if args.command == "create-key":
-        unknown = set(args.route or []) - set(config.routes)
-        if unknown:
-            parser.error(f"unknown routes: {', '.join(sorted(unknown))}")
         store = Store(config.database)
-        budget = None if args.budget is None else int(args.budget * NANO)
-        _, secret = store.create_key(args.name, args.route, args.rpm, args.tpm, budget)
-        store.close()
-        print(secret)
+        try:
+            new = NewKey(
+                name=args.name,
+                routes=args.route,
+                requests_per_minute=args.rpm,
+                tokens_per_minute=args.tpm,
+                monthly_budget_usd=args.budget,
+            )
+            print(add_key(config, store, new)[1])
+        except ValidationError as error:
+            parser.error(describe(error))
+        except GatewayError as error:
+            parser.error(error.message)
+        finally:
+            store.close()
         return
 
     admin_key = os.environ.get("GATEWAY_ADMIN_KEY", "")
     if len(admin_key) < MIN_ADMIN_KEY_LENGTH:
         parser.error(f"set GATEWAY_ADMIN_KEY to at least {MIN_ADMIN_KEY_LENGTH} characters")
+    logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     # One worker on purpose: rate limits and circuit breakers live in this process's memory.
     uvicorn.run(create_app(config, admin_key), host=args.host, port=args.port, workers=1)

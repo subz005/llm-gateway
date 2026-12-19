@@ -8,4 +8,5 @@ USER gateway
 # Mount a folder at /data that holds gateway.yaml. The database is created beside it.
 ENV GATEWAY_CONFIG=/data/gateway.yaml
 EXPOSE 8000
+HEALTHCHECK CMD ["python", "-c", "import urllib.request as r; r.urlopen('http://127.0.0.1:8000/healthz', timeout=4)"]
 CMD ["llm-gateway", "serve", "--host", "0.0.0.0"]

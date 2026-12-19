@@ -10,4 +10,5 @@ gateway.yaml
 *.db
 *.db-shm
 *.db-wal
+*.db.lock*
 dist/

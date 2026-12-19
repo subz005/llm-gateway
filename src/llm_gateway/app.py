@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import logging
+import sqlite3
 import time
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
@@ -34,6 +36,14 @@ NANO = 1_000_000_000
 MAX_BODY_BYTES = 4 * 1024 * 1024
 MIN_ADMIN_KEY_LENGTH = 16
 _STATIC = Path(__file__).parent / "static"
+_PAGE_HEADERS = {
+    "content-security-policy": "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; "
+    "base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    "x-content-type-options": "nosniff",
+    "cache-control": "no-cache",  # otherwise browsers keep running the old page after an upgrade
+}
+
+log = logging.getLogger(__name__)
 
 
 class Gateway:
@@ -220,12 +230,10 @@ async def _read_body(request: Request) -> bytes:
     return bytes(body)
 
 
-def _describe(error: ValidationError | RequestValidationError) -> str:
+def describe(error: ValidationError | RequestValidationError) -> str:
     problems = [f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in error.errors()[:5]]
     return "; ".join(problems)
 
-
-# Client API
 
 client_api = APIRouter()
 
@@ -254,7 +262,7 @@ async def chat_completions(request: Request, gateway: GatewayDep, key: KeyDep) -
     try:
         chat = ChatRequest.model_validate_json(await _read_body(request))
     except ValidationError as error:
-        raise GatewayError(400, "invalid_request", _describe(error)) from error
+        raise GatewayError(400, "invalid_request", describe(error)) from error
     if chat.model not in gateway.config.routes:
         raise GatewayError(404, "model_not_found", f"There is no model called '{chat.model}' here.")
     if key.routes is not None and chat.model not in key.routes:
@@ -267,13 +275,13 @@ async def chat_completions(request: Request, gateway: GatewayDep, key: KeyDep) -
             stream = await gateway.router.open_stream(chat, names, call.trace)
             return MeteredStream(call, stream)
         deployment, body = await gateway.router.complete(chat, names, call.trace)
+        text = (body["choices"][0].get("message") or {}).get("content") or ""
     except GatewayError as error:
         call.finish(error.status, error.code)
         raise
     except BaseException:
         call.finish(500, "aborted")
         raise
-    text = (body["choices"][0].get("message") or {}).get("content") or ""
     call.finish(200, "ok", deployment, body.get("usage"), len(text))
     return JSONResponse(body, headers=call.headers(deployment))
 
@@ -282,9 +290,6 @@ async def chat_completions(request: Request, gateway: GatewayDep, key: KeyDep) -
 async def list_models(gateway: GatewayDep, key: KeyDep) -> dict[str, Any]:
     names = [name for name in gateway.config.routes if key.routes is None or name in key.routes]
     return {"object": "list", "data": [{"id": n, "object": "model", "owned_by": "gateway"} for n in names]}
-
-
-# Admin API
 
 
 def _require_admin(request: Request) -> None:
@@ -297,12 +302,12 @@ admin_api = APIRouter(prefix="/admin", dependencies=[Depends(_require_admin)])
 
 
 class NewKey(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     name: str = Field(min_length=1, max_length=100)
     routes: list[str] | None = None
-    requests_per_minute: int | None = Field(default=None, gt=0)
-    tokens_per_minute: int | None = Field(default=None, gt=0)
+    requests_per_minute: int | None = Field(default=None, gt=0, le=10**9)
+    tokens_per_minute: int | None = Field(default=None, gt=0, le=10**9)
     monthly_budget_usd: Decimal | None = Field(default=None, ge=0, le=1_000_000)
 
 
@@ -310,15 +315,17 @@ def _dollars(nano: int | None) -> float | None:
     return None if nano is None else nano / NANO
 
 
-@admin_api.post("/keys", status_code=201)
-async def create_key(new: NewKey, gateway: GatewayDep) -> dict[str, Any]:
-    unknown = set(new.routes or []) - set(gateway.config.routes)
+def add_key(config: GatewayConfig, store: Store, new: NewKey) -> tuple[str, str]:
+    unknown = set(new.routes or []) - set(config.routes)
     if unknown:
         raise GatewayError(400, "unknown_route", f"Unknown routes: {', '.join(sorted(unknown))}.")
     budget = None if new.monthly_budget_usd is None else int(new.monthly_budget_usd * NANO)
-    key_id, secret = gateway.store.create_key(
-        new.name, new.routes, new.requests_per_minute, new.tokens_per_minute, budget
-    )
+    return store.create_key(new.name, new.routes, new.requests_per_minute, new.tokens_per_minute, budget)
+
+
+@admin_api.post("/keys", status_code=201)
+async def create_key(new: NewKey, gateway: GatewayDep) -> dict[str, Any]:
+    key_id, secret = add_key(gateway.config, gateway.store, new)
     return {"id": key_id, "key": secret}
 
 
@@ -380,13 +387,12 @@ async def deployments(gateway: GatewayDep) -> dict[str, Any]:
     }
 
 
-# Operations
-
 ops_api = APIRouter()
 
 
 @ops_api.get("/healthz")
-async def healthz() -> dict[str, str]:
+async def healthz(gateway: GatewayDep) -> dict[str, str]:
+    gateway.store.check()
     return {"status": "ok"}
 
 
@@ -402,15 +408,14 @@ async def home() -> RedirectResponse:
 
 @ops_api.get("/dashboard")
 async def dashboard() -> FileResponse:
-    policy = "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'"
-    return FileResponse(_STATIC / "dashboard.html", headers={"content-security-policy": policy})
+    return FileResponse(_STATIC / "dashboard.html", headers=_PAGE_HEADERS)
 
 
 @ops_api.get("/dashboard.{kind}")
 async def dashboard_asset(kind: str) -> FileResponse:
     if kind not in ("js", "css"):
         raise GatewayError(404, "not_found", "Not found.")
-    return FileResponse(_STATIC / f"dashboard.{kind}")
+    return FileResponse(_STATIC / f"dashboard.{kind}", headers=_PAGE_HEADERS)
 
 
 def create_app(
@@ -426,7 +431,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        store.clear_stale_reservations()
+        store.take_over()
         yield
         await asyncio.gather(*(provider.aclose() for provider in providers.values()))
         store.close()
@@ -440,9 +445,15 @@ def create_app(
         headers = {} if error.retry_after is None else {"retry-after": str(int(error.retry_after) + 1)}
         return JSONResponse(error.body(), status_code=error.status, headers=headers)
 
+    @app.exception_handler(sqlite3.Error)
+    async def on_database_error(_: Request, error: sqlite3.Error) -> JSONResponse:
+        log.error("database failure", exc_info=error)
+        failure = GatewayError(503, "database_unavailable", "The gateway's database isn't working.")
+        return JSONResponse(failure.body(), status_code=503)
+
     @app.exception_handler(RequestValidationError)
     async def on_invalid(_: Request, error: RequestValidationError) -> JSONResponse:
-        body = GatewayError(400, "invalid_request", _describe(error)).body()
+        body = GatewayError(400, "invalid_request", describe(error)).body()
         return JSONResponse(body, status_code=400)
 
     app.include_router(client_api)

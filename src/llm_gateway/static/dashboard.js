@@ -55,6 +55,11 @@ function showProviders({ deployments }) {
   }));
 }
 
+function showResult(content, className = "") {
+  $("new-key-result").className = className;
+  $("new-key-result").replaceChildren(...[content].flat());
+}
+
 function showKeys(keys) {
   const active = keys.filter((key) => !key.revoked_at);
   $("keys").replaceChildren(...active.map((key) => {
@@ -74,8 +79,12 @@ function showKeys(keys) {
     const revoke = el("button", "Revoke", "quiet");
     revoke.addEventListener("click", async () => {
       if (!confirm(`Revoke "${key.name}"? Anything using it stops working, and this can't be undone.`)) return;
-      await api(`/keys/${key.id}`, { method: "DELETE" });
-      await refresh();
+      try {
+        await api(`/keys/${key.id}`, { method: "DELETE" });
+        await refresh();
+      } catch (error) {
+        showResult(`"${key.name}" was not revoked: ${error.message}`, "error");
+      }
     });
     const action = el("td", undefined, "number");
     action.append(revoke);
@@ -161,7 +170,9 @@ $("sign-out").addEventListener("click", signOut);
 $("new-key-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const number = (id) => ($(id).value === "" ? null : Number($(id).value));
-  const result = $("new-key-result");
+  const submit = event.target.querySelector("button");
+  if (submit.disabled) return;
+  submit.disabled = true;
   try {
     const created = await api("/keys", {
       method: "POST",
@@ -172,13 +183,13 @@ $("new-key-form").addEventListener("submit", async (event) => {
         tokens_per_minute: number("key-tpm"),
       }),
     });
-    result.className = "";
-    result.replaceChildren("Copy this key now. It won't be shown again: ", el("code", created.key));
+    showResult(["Copy this key now. It won't be shown again: ", el("code", created.key)]);
     event.target.reset();
     await refresh();
   } catch (error) {
-    result.className = "error";
-    result.textContent = error.message;
+    showResult(error.message, "error");
+  } finally {
+    submit.disabled = false;
   }
 });
 

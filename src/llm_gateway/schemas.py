@@ -5,9 +5,9 @@ Unknown fields are rejected rather than ignored: a silently dropped setting is h
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .config import Capability
 
@@ -56,6 +56,11 @@ class ChatRequest(_Model):
     response_format: dict[str, Any] | None = None
     tools: list[dict[str, Any]] | None = None
     tool_choice: str | dict[str, Any] | None = None
+
+    @model_validator(mode="after")
+    def _can_be_sent_on(self) -> Self:
+        self.model_dump_json()  # raises a ValueError when tools or schemas are nested too deeply
+        return self
 
     @property
     def requested_max_tokens(self) -> int | None:

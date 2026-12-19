@@ -113,9 +113,16 @@ class Store:
         self._db.execute("PRAGMA synchronous = NORMAL")
         self._db.execute("PRAGMA foreign_keys = ON")
         self._db.executescript(_SCHEMA)
+        self._path = path
+        self._owner: sqlite3.Connection | None = None
 
     def close(self) -> None:
         self._db.close()
+        if self._owner:
+            self._owner.close()
+
+    def check(self) -> None:
+        self._read("SELECT 1 FROM keys LIMIT 1")
 
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
@@ -134,8 +141,6 @@ class Store:
 
     def _month(self) -> str:
         return self._now().strftime("%Y-%m")
-
-    # Keys
 
     def create_key(
         self,
@@ -181,8 +186,6 @@ class Store:
             self._month(),
         )
         return [{**dict(r), "routes": json.loads(r["routes"]) if r["routes"] else None} for r in rows]
-
-    # Budgets
 
     def remaining_nano(self, key: ApiKey) -> int | None:
         """What the key can still reserve this month, or None when it has no budget."""
@@ -238,12 +241,19 @@ class Store:
                 ),
             )
 
-    def clear_stale_reservations(self) -> None:
-        """Drop reservations left by a crash. Only safe at startup, before any request is served."""
+    def take_over(self) -> None:
+        """Become the only gateway on this database, then drop reservations left by a crash.
+
+        Dropping a running gateway's reservations would let its keys overspend. The lock is held on a file
+        of its own until this process ends, however it ends.
+        """
+        self._owner = sqlite3.connect(f"{self._path}.lock", timeout=0, check_same_thread=False)
+        try:
+            self._owner.execute("BEGIN EXCLUSIVE")
+        except sqlite3.OperationalError as error:
+            raise RuntimeError(f"another gateway is already using {self._path}") from error
         with self._transaction() as db:
             db.execute("UPDATE spend SET reserved_nano = 0")
-
-    # Reporting
 
     def recent_requests(self, limit: int) -> list[dict[str, Any]]:
         rows = self._read(

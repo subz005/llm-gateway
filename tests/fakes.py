@@ -59,6 +59,7 @@ class FakeProvider:
     calls: list[dict[str, Any]] = field(default_factory=list)
     headers: list[dict[str, str]] = field(default_factory=list)
     streams_cancelled: int = 0
+    raw_reply: dict[str, Any] | None = None  # sent as it is, to imitate a provider gone wrong
 
     @property
     def usage(self) -> tuple[int, int]:
@@ -100,6 +101,11 @@ class FakeProvider:
         body, failure = await self._next(request)
         if failure:
             return failure
+        if self.raw_reply is not None:
+            if not body.get("stream"):
+                return JSONResponse(self.raw_reply)
+            data = f"data: {json.dumps(self.raw_reply)}\n\ndata: [DONE]\n\n"
+            return Response(data, media_type="text/event-stream")
         usage = {"prompt_tokens": self.usage[0], "completion_tokens": self.usage[1], "total_tokens": 0}
         base = {"id": "chatcmpl-1", "model": body["model"], "created": 1}
         if not body.get("stream"):

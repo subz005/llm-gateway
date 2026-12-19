@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -13,6 +15,7 @@ import pytest
 from prometheus_client.parser import text_string_to_metric_families
 
 from conftest import World
+from llm_gateway.cli import main
 
 
 def read_stream(world: World, key: dict[str, str], model: str = "smart", **options: Any) -> list[Any]:
@@ -36,6 +39,10 @@ def wait_for(check: Callable[[], bool]) -> None:
     while not check():
         assert time.monotonic() < deadline, "condition was not met in time"
         time.sleep(0.02)
+
+
+def raise_disk_full(*_: object) -> None:
+    raise sqlite3.OperationalError("database or disk is full")
 
 
 def outcomes(world: World) -> list[str]:
@@ -381,6 +388,52 @@ def test_claude_stream_that_breaks_midway(world: World) -> None:
 # Operations
 
 
+@pytest.mark.parametrize("choices", [{"a": 1}, ["x"], [None], "abc", [{"message": "x"}], []])
+def test_a_malformed_reply_fails_over_and_holds_no_budget(world: World, choices: object) -> None:
+    world.primary.raw_reply = {"choices": choices}
+    key = world.new_key(monthly_budget_usd=5)
+    assert world.chat(key).headers["x-gateway-deployment"] == "backup"
+    assert world.keys()[0]["reserved_usd"] == 0
+
+
+@pytest.mark.parametrize("choices", [[None], "abc", [{"delta": "x"}], [{"delta": {"content": 1}}]])
+def test_a_malformed_stream_fails_over(world: World, choices: object) -> None:
+    world.primary.raw_reply = {"choices": choices}
+    assert text_of(read_stream(world, world.new_key())) == "Backup here!"
+
+
+def test_tools_nested_too_deeply_are_refused(world: World) -> None:
+    tool: dict[str, Any] = {}
+    for _ in range(180):
+        tool = {"a": tool}
+    assert world.chat(world.new_key(), tools=[tool]).status_code == 400
+
+
+def test_a_broken_database_is_reported(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    key = world.new_key()
+    monkeypatch.setattr(world.app.state.gateway.store, "_read", raise_disk_full)
+    for response in (world.client.get("/healthz"), world.chat(key)):
+        assert response.status_code == 503
+        assert response.json()["error"]["code"] == "database_unavailable"
+    monkeypatch.undo()
+    assert world.client.get("/healthz").status_code == world.chat(key).status_code == 200
+
+
+@pytest.mark.parametrize("options", [["--budget", "-3"], ["--rpm", "-5"], ["--route", "nope"]])
+def test_the_command_line_checks_keys_too(
+    options: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = tmp_path / "gateway.yaml"
+    config.write_text((Path(__file__).parent.parent / "gateway.example.yaml").read_text(encoding="utf-8"))
+    command = ["llm-gateway", "--config", str(config), "create-key", "app"]
+    monkeypatch.setattr("sys.argv", [*command, *options])
+    with pytest.raises(SystemExit):
+        main()
+    monkeypatch.setattr("sys.argv", [*command, "--budget", "3"])
+    main()
+    assert capsys.readouterr().out.startswith("gw-")
+
+
 def test_metrics_carry_no_key_names(world: World) -> None:
     world.chat(world.new_key(name="very-secret-customer"))
     text = world.client.get("/metrics").text
@@ -391,7 +444,13 @@ def test_metrics_carry_no_key_names(world: World) -> None:
 
 
 def test_admin_input_is_checked(world: World) -> None:
-    for body in ({}, {"name": "x", "routes": ["nope"]}, {"name": "x", "monthly_budget_usd": -1}):
+    for body in (
+        {},
+        {"name": "  "},
+        {"name": "x", "routes": ["nope"]},
+        {"name": "x", "monthly_budget_usd": -1},
+        {"name": "x", "requests_per_minute": 10**30},
+    ):
         response = world.admin("POST", "/keys", json=body)
         assert response.status_code == 400
         assert "error" in response.json()
@@ -401,6 +460,8 @@ def test_dashboard_is_served_with_its_assets(world: World) -> None:
     page = world.client.get("/", follow_redirects=True)
     assert page.status_code == 200
     assert "default-src 'none'" in page.headers["content-security-policy"]
+    assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
+    assert page.headers["cache-control"] == "no-cache"
     for kind in ("js", "css"):
         assert world.client.get(f"/dashboard.{kind}").status_code == 200
     assert world.client.get("/dashboard.py").status_code == 404

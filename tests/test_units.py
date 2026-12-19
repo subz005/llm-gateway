@@ -224,8 +224,24 @@ def test_restart_clears_reservations_but_not_spend(tmp_path: Path) -> None:
     store.reserve(key, 500)  # the process dies before settling this one
     store.close()
     store = Store(path)
-    store.clear_stale_reservations()
+    store.take_over()
     assert store.remaining_nano(key) == 900
+
+
+def test_a_second_gateway_cannot_take_the_database(tmp_path: Path) -> None:
+    path = str(tmp_path / "g.db")
+    running, second = Store(path), Store(path)
+    running.take_over()
+    key = make_key(running, budget=1000)
+    running.reserve(key, 500)
+    with pytest.raises(RuntimeError, match="already using"):
+        second.take_over()
+    assert running.remaining_nano(key) == 500
+    second.close()
+    running.close()
+    after = Store(path)
+    after.take_over()
+    assert after.remaining_nano(key) == 1000
 
 
 def test_key_secrets_are_not_stored(tmp_path: Path) -> None:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncGenerator
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 
@@ -58,8 +58,8 @@ class OpenAIProvider:
             body = response.json()
         except ValueError as error:
             raise ProviderError("the provider sent a reply that is not JSON", status=502) from error
-        if not isinstance(body, dict) or not body.get("choices"):
-            raise ProviderError("the provider sent a reply without choices", status=502)
+        if not isinstance(body, dict) or not body.get("choices") or not _well_formed(body, "message"):
+            raise ProviderError("the provider sent a reply without usable choices", status=502)
         return body
 
     async def stream(self, request: ChatRequest, max_tokens: int) -> AsyncGenerator[Json]:
@@ -93,11 +93,21 @@ def _parse_chunk(data: str) -> Json:
         chunk: Any = json.loads(data)
     except ValueError as error:
         raise ProviderError("the provider sent a chunk that is not JSON") from error
-    if not isinstance(chunk, dict):
-        raise ProviderError("the provider sent a malformed chunk")
-    if "error" in chunk:
+    if isinstance(chunk, dict) and "error" in chunk:
         raise ProviderError(f"the provider failed mid-stream: {_message(chunk)}")
+    if not isinstance(chunk, dict) or not _well_formed(chunk, "delta"):
+        raise ProviderError("the provider sent a malformed chunk")
     return chunk
+
+
+def _well_formed(body: Json, part: Literal["message", "delta"]) -> bool:
+    choices = body.get("choices") or []
+    return isinstance(choices, list) and all(
+        isinstance(choice, dict)
+        and isinstance(choice.get(part) or {}, dict)
+        and isinstance((choice.get(part) or {}).get("content") or "", str)
+        for choice in choices
+    )
 
 
 def _describe(error: httpx.HTTPError) -> str:
