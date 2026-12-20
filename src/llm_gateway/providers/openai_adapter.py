@@ -13,7 +13,10 @@ from ..config import Deployment
 from ..errors import ProviderError
 from ..schemas import ChatRequest
 from .base import Json, parse_retry_after
+from .network import find_proxy, tls_context
 
+# aiohttp raises a plain ValueError for an address or key that can't be put in a request.
+_SEND_ERRORS = (aiohttp.ClientError, TimeoutError, ValueError)
 _Reply = AbstractAsyncContextManager[aiohttp.ClientResponse]
 
 
@@ -21,6 +24,8 @@ class OpenAIProvider:
     def __init__(self, deployment: Deployment) -> None:
         self._deployment = deployment
         self._url = (deployment.base_url or "").rstrip("/") + "/chat/completions"
+        self._proxy = find_proxy(self._url)
+        self._tls = tls_context() if self._url.startswith("https:") else True
         self._session: aiohttp.ClientSession | None = None
 
     async def aclose(self) -> None:
@@ -30,15 +35,16 @@ class OpenAIProvider:
     def _post(self, payload: Json, headers: dict[str, str]) -> _Reply:
         if self._session is None:  # it can only be created inside the running event loop
             self._session = aiohttp.ClientSession(
-                connector=aiohttp.TCPConnector(limit=200),
+                connector=aiohttp.TCPConnector(limit=200, ssl=self._tls),
                 cookie_jar=aiohttp.DummyCookieJar(),
                 timeout=aiohttp.ClientTimeout(
                     total=None, sock_connect=5, sock_read=self._deployment.timeout_s
                 ),
-                trust_env=True,
             )
         # A redirect could lead the API key to another server, so it counts as a failure.
-        return self._session.post(self._url, json=payload, headers=headers, allow_redirects=False)
+        return self._session.post(
+            self._url, json=payload, headers=headers, proxy=self._proxy, allow_redirects=False
+        )
 
     def _headers(self) -> dict[str, str]:
         env = self._deployment.api_key_env
@@ -63,7 +69,7 @@ class OpenAIProvider:
         try:
             async with self._post(self._payload(request, max_tokens), headers) as response:
                 content = await response.read()
-        except (aiohttp.ClientError, TimeoutError) as error:
+        except _SEND_ERRORS as error:
             raise ProviderError(_describe(error)) from error
         if response.status != 200:
             raise _status_error(response, content)
@@ -93,7 +99,7 @@ class OpenAIProvider:
                     if data == b"[DONE]":
                         return
                     yield _parse_chunk(data)
-        except (aiohttp.ClientError, TimeoutError) as error:
+        except _SEND_ERRORS as error:
             raise ProviderError(_describe(error)) from error
         raise ProviderError("the provider closed the stream before finishing")
 
@@ -140,6 +146,8 @@ def _are_tool_calls(calls: Any) -> bool:
 
 
 def _describe(error: Exception) -> str:
+    if isinstance(error, ValueError) and not isinstance(error, aiohttp.ClientError):
+        return "the request could not be sent: check the provider's address and API key"
     return f"{type(error).__name__}: {error}" if str(error) else type(error).__name__
 
 

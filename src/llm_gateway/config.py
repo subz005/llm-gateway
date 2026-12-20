@@ -51,7 +51,8 @@ class Deployment(Strict):
         return self
 
     def api_key(self) -> str | None:
-        return os.environ.get(self.api_key_env) if self.api_key_env else None
+        # Keys read from a file often end in a newline, which can't be sent in a header.
+        return os.environ.get(self.api_key_env, "").strip() or None if self.api_key_env else None
 
     def cost_nano(self, input_tokens: int, output_tokens: int) -> int:
         """Cost in whole nanodollars, rounded up. Integers keep the ledger exact."""

@@ -15,7 +15,7 @@ from llm_gateway.config import Deployment, GatewayConfig, Route, load_config
 from llm_gateway.errors import GatewayError
 from llm_gateway.limits import Lockout, RateLimiter
 from llm_gateway.providers.base import parse_retry_after
-from llm_gateway.reuse import Answer, AnswerCache, fingerprint
+from llm_gateway.reuse import ENTRY_BYTES, Answer, AnswerCache, fingerprint
 from llm_gateway.schemas import ChatRequest
 from llm_gateway.store import ApiKey, RequestRecord, Store
 
@@ -358,7 +358,7 @@ def test_answers_are_forgotten_on_time() -> None:
 
 
 def test_the_least_recently_used_answer_makes_room() -> None:
-    cache = AnswerCache(max_bytes=25)
+    cache = AnswerCache(max_bytes=25 + 2 * ENTRY_BYTES)
     cache.put("a", answer(10), 60)
     cache.put("b", answer(10), 60)
     cache.get("a")
@@ -368,7 +368,7 @@ def test_the_least_recently_used_answer_makes_room() -> None:
 
 
 def test_replacing_an_answer_frees_the_old_one() -> None:
-    cache = AnswerCache(max_bytes=25)
+    cache = AnswerCache(max_bytes=25 + 2 * ENTRY_BYTES)
     for _ in range(5):
         cache.put("a", answer(10), 60)
     cache.put("b", answer(10), 60)
@@ -376,9 +376,9 @@ def test_replacing_an_answer_frees_the_old_one() -> None:
 
 
 def test_an_answer_that_cannot_fit_is_not_kept() -> None:
-    cache = AnswerCache(max_bytes=25)
+    cache = AnswerCache(max_bytes=25 + 2 * ENTRY_BYTES)
     cache.put("small", answer(10), 60)
-    cache.put("big", answer(26), 60)
+    cache.put("big", answer(26 + 2 * ENTRY_BYTES), 60)
     assert cache.get("big") is None
     assert cache.get("small")
 
@@ -387,3 +387,21 @@ def test_an_answer_that_cannot_fit_is_not_kept() -> None:
 def test_reuse_time_has_limits(seconds: int) -> None:
     with pytest.raises(ValidationError):
         Route(deployments=["a"], reuse_answers_for_s=seconds)
+
+
+def test_expired_answers_can_be_cleared_without_being_asked_for() -> None:
+    clock = Clock()
+    cache = AnswerCache(clock=clock)
+    cache.put("a", answer(), seconds=60)
+    cache.put("b", answer(), seconds=120)
+    clock.now += 60
+    cache.drop_expired()
+    assert len(cache) == 1
+    assert cache.get("b")
+
+
+def test_small_answers_count_for_the_memory_they_really_take() -> None:
+    cache = AnswerCache(max_bytes=10 * ENTRY_BYTES)
+    for number in range(100):
+        cache.put(str(number), answer(1), 60)
+    assert len(cache) == 9

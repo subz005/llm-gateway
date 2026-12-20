@@ -10,12 +10,18 @@ from dataclasses import dataclass
 
 from .schemas import ChatRequest
 
+ENTRY_BYTES = 400  # roughly what an entry takes besides the answer itself
+
 
 @dataclass(frozen=True)
 class Answer:
     deployment: str
     body: bytes
     cost_nano: int
+
+    @property
+    def size(self) -> int:
+        return len(self.body) + ENTRY_BYTES
 
 
 def fingerprint(key_id: str, request: ChatRequest) -> str:
@@ -34,6 +40,9 @@ class AnswerCache:
         self._size = 0
         self._answers: OrderedDict[str, tuple[float, Answer]] = OrderedDict()
 
+    def __len__(self) -> int:
+        return len(self._answers)
+
     def get(self, fingerprint: str) -> Answer | None:
         found = self._answers.get(fingerprint)
         if found is None:
@@ -46,15 +55,20 @@ class AnswerCache:
         return answer
 
     def put(self, fingerprint: str, answer: Answer, seconds: float) -> None:
-        if len(answer.body) > self._max_bytes:
+        if answer.size > self._max_bytes:
             return
         if fingerprint in self._answers:
             self._remove(fingerprint)
         self._answers[fingerprint] = (self._clock() + seconds, answer)
-        self._size += len(answer.body)
+        self._size += answer.size
         while self._size > self._max_bytes:
             self._remove(next(iter(self._answers)))
 
+    def drop_expired(self) -> None:
+        now = self._clock()
+        for fingerprint in [f for f, (expires, _) in self._answers.items() if now >= expires]:
+            self._remove(fingerprint)
+
     def _remove(self, fingerprint: str) -> None:
         _, answer = self._answers.pop(fingerprint)
-        self._size -= len(answer.body)
+        self._size -= answer.size

@@ -110,7 +110,7 @@ class Call:
         """Check limits and budget, reserve the worst case, and return the deployments to try."""
         router = self._gateway.router
         names = router.candidates(self.request)
-        costs = {name: self._worst_cost(name) for name in names}
+        costs = {name: self.worst_cost(name) for name in names}
 
         remaining = self._gateway.store.remaining_nano(self._key)
         route = self._gateway.config.routes[self.request.model]
@@ -124,7 +124,7 @@ class Call:
         self._reservation = self._gateway.store.reserve(self._key, max(costs[name] for name in names))
         return names
 
-    def _worst_cost(self, name: str) -> int:
+    def worst_cost(self, name: str) -> int:
         deployment = self._gateway.config.deployments[name]
         return deployment.cost_nano(self._input_estimate, self._gateway.router.max_tokens(name, self.request))
 
@@ -309,7 +309,9 @@ async def chat_completions(request: Request, gateway: GatewayDep, key: KeyDep) -
     call = Call(gateway, key, chat)
     try:
         if answer := call.reuse():
-            call.finish(200, "reused", saved_nano=answer.cost_nano)
+            remaining = gateway.store.remaining_nano(key)
+            would_have_paid = remaining is None or call.worst_cost(answer.deployment) <= remaining
+            call.finish(200, "reused", saved_nano=answer.cost_nano if would_have_paid else 0)
             headers = {**call.headers(answer.deployment), "x-gateway-reused": "true"}
             return Response(answer.body, media_type="application/json", headers=headers)
         names = call.admit()
@@ -470,6 +472,12 @@ async def dashboard_asset(kind: str) -> FileResponse:
     return FileResponse(_STATIC / f"dashboard.{kind}", headers=_PAGE_HEADERS)
 
 
+async def _forget_answers(answers: AnswerCache) -> None:
+    while True:
+        await asyncio.sleep(60)
+        answers.drop_expired()
+
+
 async def _trim_daily(store: Store, days: int) -> None:
     while True:
         try:
@@ -494,10 +502,12 @@ def create_app(
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         store.take_over()
         days = config.keep_requests_days
-        trimming = asyncio.create_task(_trim_daily(store, days)) if days else None
+        chores = [asyncio.create_task(_forget_answers(app.state.gateway.answers))]
+        if days:
+            chores.append(asyncio.create_task(_trim_daily(store, days)))
         yield
-        if trimming:
-            trimming.cancel()
+        for chore in chores:
+            chore.cancel()
         await asyncio.gather(*(provider.aclose() for provider in providers.values()))
         store.close()
 

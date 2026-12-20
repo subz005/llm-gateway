@@ -620,3 +620,13 @@ def test_an_older_version_can_still_write(tmp_path: Path) -> None:
         values = ("r1", key_id, "2026-12-20", "smart", None, 200, "ok", "[]", 1, 1, 0, 0, 1)
         db.execute("INSERT INTO requests VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", values)
     db.close()
+
+
+def test_savings_leave_out_what_the_budget_would_have_refused(world: World) -> None:
+    key = world.new_key(monthly_budget_usd=0.22)  # enough for one request: 0.21 is reserved, 0.014 spent
+    world.chat(key, "primary-only", temperature=0.1)
+    assert world.chat(key, "primary-only").status_code == 402
+    key = world.new_key(monthly_budget_usd=0.22)
+    world.chat(key, "reusing")
+    assert world.chat(key, "reusing").headers["x-gateway-reused"] == "true"
+    assert world.keys()[1]["saved_usd"] == 0
