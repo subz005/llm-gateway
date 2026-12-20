@@ -118,13 +118,12 @@ On a Ryzen 5 7520U laptop with an instant fake provider, here is the first relea
 
 | | Direct | First release | Now |
 |---|---|---|---|
-| One at a time, median | 0.7 ms | 6.1 ms | **3.5 ms** |
-| 16 at a time, requests per second | 2,017 | 125 (96 to 135) | **340 (214 to 351)** |
-| 16 at a time, 95th percentile | 9.5 ms | 236 ms | **61 ms** |
+| One at a time, median | 0.9 ms | 6.4 ms | **4.1 ms** |
+| 16 at a time, requests per second | 1,390 | 125 (119 to 131) | **297 (290 to 300)** |
+| 16 at a time, 95th percentile | 12.6 ms | 219 ms | **67 ms** |
 
-Each figure is the median of five runs that alternate between the versions, with the lowest and highest in brackets.
-Raw speeds move with whatever else the laptop is doing, but a second comparison gave the same ratio, 2.7 times the
-throughput. The gain came from profiling a request: most of its time went into the HTTP client library that calls the
+Each figure is the median of five runs that alternate between the versions, with the lowest and highest in brackets, on
+a clean install of the versions in `constraints.txt`. A second comparison gave the same ratio, 2.4 times the throughput. The gain came from profiling a request: most of its time went into the HTTP client library that calls the
 provider, and some into needless switches to background threads. The database, the obvious suspect, took about a tenth.
 
 This is the gateway's own overhead. A real model takes seconds to answer, so one person won't notice the difference. What

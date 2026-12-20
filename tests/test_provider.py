@@ -7,6 +7,7 @@ import ssl
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import certifi
 import pytest
@@ -78,12 +79,23 @@ def test_login_files_are_ignored(
     assert provider.headers[0].get("authorization") == ("Bearer sk-secret" if key_env else None)
 
 
+def as_proxy(app: Any) -> Any:
+    """Proxies are asked for a whole address. Not every server parser cuts it down to the path."""
+
+    async def proxy(scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] == "http":
+            scope = {**scope, "path": urlsplit(scope["path"]).path}
+        await app(scope, receive, send)
+
+    return proxy
+
+
 @pytest.mark.parametrize("variable", ["HTTP_PROXY", "ALL_PROXY"])
 def test_calls_go_through_the_proxy(
     servers: Callable[[Any], Server], monkeypatch: pytest.MonkeyPatch, variable: str
 ) -> None:
     proxy = FakeProvider()
-    monkeypatch.setenv(variable, servers(proxy.app()).url)
+    monkeypatch.setenv(variable, servers(as_proxy(proxy.app())).url)
     call("http://provider.invalid/v1")
     assert proxy.headers[0]["host"] == "provider.invalid"
 
