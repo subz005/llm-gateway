@@ -22,8 +22,10 @@ client.chat.completions.create(model="smart", messages=[...])
   skipped until it recovers.
 - **Limits per key.** Requests per minute, tokens per minute, and which models a key may use.
 - **Streaming**, with failover until the first word arrives.
+- **No paying twice.** A route can reuse its answer when the same app sends exactly the same request again. This is off
+  until you switch it on.
 - **One ledger.** Every request is recorded with its cost, tokens and the path it took. Prompts and answers are never
-  stored.
+  written to disk. Answers are held in memory only on routes that reuse them.
 - **OpenAI, Claude and open models**, including anything served by llama.cpp, Ollama or vLLM.
 
 ## Run it
@@ -51,7 +53,9 @@ llm-gateway create-key "my app" --budget 5 --rpm 60
 flowchart LR
     A[App] --> B{Key valid?<br>Model allowed?}
     B --> C{Within rate<br>limits?}
-    C --> D[Reserve the<br>worst-case cost]
+    C --> R{Same request<br>answered already?}
+    R -- yes --> S[Send that answer<br>for free]
+    R -- no --> D[Reserve the<br>worst-case cost]
     D --> E[Try deployments<br>in order]
     E --> F[Send the answer]
     F --> G[Replace the reservation<br>with the real cost]
@@ -70,6 +74,11 @@ different answers together. The stream ends with an error instead. Before the fi
 app.
 
 **A bad request is not retried elsewhere.** If a provider answers 400, the next one would too.
+
+**Only exact repeats are reused.** Set `reuse_answers_for_s: 3600` on a route to reuse answers for an hour. The key, the
+messages and every setting must match. Reusing answers to merely similar questions would save more, but it would
+sometimes answer the wrong question. Streams, requests with tools, answers that were cut off and answers from a backup
+model are never reused. The dashboard shows what was saved, leaving out requests the budget would have refused.
 
 **When a client hangs up**, the provider is told to stop, and the part already written is billed as an estimate and
 marked as one.
@@ -90,7 +99,8 @@ docker run -d --name gateway --restart unless-stopped -p 127.0.0.1:8000:8000 \
 - **Backup.** Safe while the gateway runs:
   `python -c "import sqlite3; sqlite3.connect('data/gateway.db').backup(sqlite3.connect('backup.db'))"`
 - **Upgrade.** Back up, build `llm-gateway:2`, stop and remove the old container, start the new one.
-- **Roll back.** Stop it and start the previous image. If the database is damaged, delete `gateway.db`, `gateway.db-wal`
+- **Roll back.** Stop it, remove `reuse_answers_for_s` from the config if the previous version doesn't know it, and start
+  the previous image. If the database is damaged, delete `gateway.db`, `gateway.db-wal`
   and `gateway.db-shm`, and put the backup in place of `gateway.db`.
 
 ## Tests
@@ -99,17 +109,28 @@ docker run -d --name gateway --restart unless-stopped -p 127.0.0.1:8000:8000 \
 pytest -n 4
 ```
 
-The 102 tests run the gateway against fake providers over real HTTP connections, so timeouts, dropped connections and
+The 146 tests run the gateway against fake providers over real HTTP connections, so timeouts, dropped connections and
 clients that hang up are the real thing. It has also been run against a local Qwen model with the official OpenAI client.
 The Claude and OpenAI adapters have been tested against fakes of those APIs, not against the paid services.
 
-`python scripts/benchmark.py` measures the delay the gateway adds. On a Ryzen 5 7520U laptop, with an instant fake
-provider:
+`python scripts/benchmark.py` measures the delay the gateway adds, and `--against` compares it with another checkout.
+On a Ryzen 5 7520U laptop with an instant fake provider, here is the first release (868c315) beside this one:
 
-| | Direct | Through the gateway |
-|---|---|---|
-| One request at a time, median | 1.5 ms | 5.1 ms |
-| 16 at a time, requests per second | 797 | 178 |
+| | Direct | First release | Now |
+|---|---|---|---|
+| One at a time, median | 0.7 ms | 6.1 ms | **3.5 ms** |
+| 16 at a time, requests per second | 2,017 | 125 (96 to 135) | **340 (214 to 351)** |
+| 16 at a time, 95th percentile | 9.5 ms | 236 ms | **61 ms** |
+
+Each figure is the median of five runs that alternate between the versions, with the lowest and highest in brackets.
+Raw speeds move with whatever else the laptop is doing, but a second comparison gave the same ratio, 2.7 times the
+throughput. The gain came from profiling a request: most of its time went into the HTTP client library that calls the
+provider, and some into needless switches to background threads. The database, the obvious suspect, took about 2%.
+
+This is the gateway's own overhead. A real model takes seconds to answer, so one person won't notice the difference. What
+changes is how many requests one small machine can pass on.
+
+`python scripts/replay.py` works out what reusing answers would have saved on a chat log of your own.
 
 ## Limits
 
@@ -122,6 +143,10 @@ provider:
   could still go slightly over on a single request.
 - A request that times out may still be charged by the provider. The gateway can't see that, so it isn't in the ledger.
 - Prices come from your config file. Check them against your provider's price list.
+- Reused answers live in memory, up to 64 MB, and are gone after a restart. An expired one is cleared within about a
+  minute. Identical requests sent at the same moment are each paid for, as there is no finished answer to reuse yet.
+- Proxies from `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` are used for OpenAI-style providers. Only `http://`
+  proxies work; with any other kind the gateway refuses to start rather than go around it.
 - Text only: images and audio are refused. Tools work with OpenAI-style providers but are not translated for Claude.
 - `/metrics` needs no key, for Prometheus. Don't expose it to the internet, and put HTTPS in front of the gateway.
 

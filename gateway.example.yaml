@@ -41,6 +41,7 @@ deployments:
 routes:
   local:
     deployments: [local-qwen]
+    # reuse_answers_for_s: 3600 # answer exact repeats from memory for an hour
   # With paid providers on, this route prefers Claude, falls back to OpenAI, then to your own model,
   # and goes straight to your own model once a key's budget is used up.
   # smart:
