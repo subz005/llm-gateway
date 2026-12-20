@@ -319,6 +319,17 @@ def test_missing_usage_is_estimated_and_marked(world: World) -> None:
     assert row["cost_usd"] > 0
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_tool_calls_count_towards_an_estimated_bill(world: World, stream: bool) -> None:
+    function = {"name": "search", "arguments": "x" * 594}
+    message = {"role": "assistant", "content": None, "tool_calls": [{"index": 0, "function": function}]}
+    world.primary.raw_reply = {"choices": [{"index": 0, "delta" if stream else "message": message}]}
+    tools = [{"type": "function", "function": {"name": "search"}}]
+    assert world.chat(world.new_key(), stream=stream, tools=tools).status_code == 200
+    row = world.ledger()[0]
+    assert (row["output_tokens"], row["usage_estimated"]) == (201, True)
+
+
 def test_request_limit(world: World) -> None:
     key = world.new_key(requests_per_minute=2)
     responses = [world.chat(key) for _ in range(3)]

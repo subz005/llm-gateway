@@ -106,7 +106,14 @@ def _well_formed(body: Json, part: Literal["message", "delta"]) -> bool:
         isinstance(choice, dict)
         and isinstance(choice.get(part) or {}, dict)
         and isinstance((choice.get(part) or {}).get("content") or "", str)
+        and _are_tool_calls((choice.get(part) or {}).get("tool_calls") or [])
         for choice in choices
+    )
+
+
+def _are_tool_calls(calls: Any) -> bool:
+    return isinstance(calls, list) and all(
+        isinstance(call, dict) and isinstance(call.get("function") or {}, dict) for call in calls
     )
 
 

@@ -185,9 +185,7 @@ class MeteredStream(StreamingResponse):
             async for chunk in self._stream.chunks():
                 self._usage = chunk.get("usage") or self._usage
                 for choice in chunk.get("choices") or []:
-                    delta = choice.get("delta") or {}
-                    self._text_length += len(delta.get("content") or "")
-                    self._text_length += len(delta.get("reasoning_content") or "")
+                    self._text_length += _output_length(choice.get("delta") or {})
                 if not wants_usage:
                     chunk = {name: value for name, value in chunk.items() if name != "usage"}
                     if not chunk.get("choices"):
@@ -205,6 +203,15 @@ class MeteredStream(StreamingResponse):
 
 def _sse(data: dict[str, Any]) -> str:
     return f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _output_length(message: dict[str, Any]) -> int:
+    """Characters the model wrote, for estimating tokens when the provider doesn't report usage."""
+    written = [message.get("content"), message.get("reasoning_content")]
+    for call in message.get("tool_calls") or []:
+        function = call.get("function") or {}
+        written += [function.get("name"), function.get("arguments")]
+    return sum(len(text) for text in written if isinstance(text, str))
 
 
 def _read_usage(usage: object) -> tuple[int, int] | None:
@@ -275,14 +282,15 @@ async def chat_completions(request: Request, gateway: GatewayDep, key: KeyDep) -
             stream = await gateway.router.open_stream(chat, names, call.trace)
             return MeteredStream(call, stream)
         deployment, body = await gateway.router.complete(chat, names, call.trace)
-        text = (body["choices"][0].get("message") or {}).get("content") or ""
     except GatewayError as error:
         call.finish(error.status, error.code)
         raise
     except BaseException:
         call.finish(500, "aborted")
         raise
-    call.finish(200, "ok", deployment, body.get("usage"), len(text))
+    call.finish(
+        200, "ok", deployment, body.get("usage"), _output_length(body["choices"][0].get("message") or {})
+    )
     return JSONResponse(body, headers=call.headers(deployment))
 
 
