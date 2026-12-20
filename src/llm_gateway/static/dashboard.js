@@ -104,7 +104,8 @@ function showRequests(requests) {
     for (const { deployment, outcome } of r.attempts) {
       path.append(el("div", `${deployment}: ${OUTCOMES[outcome] || outcome.replace("_", " ")}`, outcome === "ok" ? "" : "muted"));
     }
-    if (r.outcome !== "ok") path.append(el("div", r.outcome.replaceAll("_", " "), "bad"));
+    if (r.outcome === "reused") path.append(el("div", "answered from memory"));
+    else if (r.outcome !== "ok") path.append(el("div", r.outcome.replaceAll("_", " "), "bad"));
     const tokens = `${r.usage_estimated ? "about " : ""}${r.input_tokens} / ${r.output_tokens}`;
     row.append(
       el("td", new Date(r.created_at).toLocaleTimeString(), "nowrap"), el("td", r.key_name), el("td", r.route),
@@ -122,6 +123,7 @@ function showSummary(keys, usage) {
   const answered = usage.reduce((sum, day) => sum + day.requests - day.errors, 0);
   const free = usage.filter((day) => day.cost_usd === 0).reduce((sum, day) => sum + day.requests - day.errors, 0);
   $("spent").textContent = dollars(keys.reduce((sum, key) => sum + key.spent_usd, 0));
+  $("saved").textContent = dollars(keys.reduce((sum, key) => sum + key.saved_usd, 0));
   $("at-risk").textContent = uncapped ? "No limit: a key has no budget" : dollars(left);
   $("free").textContent = `${free} of ${answered}`;
 }

@@ -42,6 +42,12 @@ CREATE TABLE IF NOT EXISTS spend (
     reserved_nano INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (key_id, month)
 );
+CREATE TABLE IF NOT EXISTS savings (
+    key_id TEXT NOT NULL REFERENCES keys(id),
+    month TEXT NOT NULL,
+    saved_nano INTEGER NOT NULL,
+    PRIMARY KEY (key_id, month)
+);
 CREATE TABLE IF NOT EXISTS requests (
     id TEXT PRIMARY KEY,
     key_id TEXT NOT NULL REFERENCES keys(id),
@@ -92,6 +98,7 @@ class RequestRecord:
     usage_estimated: bool
     cost_nano: int
     latency_ms: int
+    saved_nano: int = 0  # what a reused answer would have cost
 
 
 def _hash(secret: str) -> str:
@@ -135,9 +142,9 @@ class Store:
                 raise
             self._db.execute("COMMIT")
 
-    def _read(self, sql: str, *args: object) -> list[sqlite3.Row]:
+    def _read(self, sql: str, *args: object, **named: object) -> list[sqlite3.Row]:
         with self._lock:
-            return self._db.execute(sql, args).fetchall()
+            return self._db.execute(sql, named or args).fetchall()
 
     def _month(self) -> str:
         return self._now().strftime("%Y-%m")
@@ -181,9 +188,11 @@ class Store:
     def list_keys(self) -> list[dict[str, Any]]:
         rows = self._read(
             "SELECT k.id, k.name, k.routes, k.rpm, k.tpm, k.budget_nano, k.created_at, k.revoked_at, "
-            "COALESCE(s.spent_nano, 0) AS spent_nano, COALESCE(s.reserved_nano, 0) AS reserved_nano "
-            "FROM keys k LEFT JOIN spend s ON s.key_id = k.id AND s.month = ? ORDER BY k.created_at",
-            self._month(),
+            "COALESCE(s.spent_nano, 0) AS spent_nano, COALESCE(s.reserved_nano, 0) AS reserved_nano, "
+            "COALESCE(v.saved_nano, 0) AS saved_nano "
+            "FROM keys k LEFT JOIN spend s ON s.key_id = k.id AND s.month = :month "
+            "LEFT JOIN savings v ON v.key_id = k.id AND v.month = :month ORDER BY k.created_at",
+            month=self._month(),
         )
         return [{**dict(r), "routes": json.loads(r["routes"]) if r["routes"] else None} for r in rows]
 
@@ -221,6 +230,12 @@ class Store:
                     "UPDATE spend SET reserved_nano = reserved_nano - ?, spent_nano = spent_nano + ? "
                     "WHERE key_id = ? AND month = ?",
                     (reservation.nano, record.cost_nano, reservation.key_id, reservation.month),
+                )
+            if record.saved_nano:
+                db.execute(
+                    "INSERT INTO savings VALUES (?, ?, ?) "
+                    "ON CONFLICT DO UPDATE SET saved_nano = saved_nano + excluded.saved_nano",
+                    (record.key_id, self._month(), record.saved_nano),
                 )
             db.execute(
                 "INSERT INTO requests VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",

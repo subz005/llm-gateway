@@ -65,6 +65,7 @@ class Route(Strict):
 
     deployments: list[str] = Field(min_length=1)
     downgrade_when_over_budget: bool = False
+    reuse_answers_for_s: int | None = Field(default=None, gt=0, le=86_400)  # off unless set
 
 
 class Breaker(Strict):

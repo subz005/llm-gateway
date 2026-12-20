@@ -525,3 +525,98 @@ def test_redirects_are_not_followed(world: World) -> None:
     assert response.headers["x-gateway-deployment"] == "backup"
     assert "primary:http_307" in outcomes(world)
     assert all("authorization" not in headers for headers in world.backup.headers)
+
+
+# Reusing answers
+
+
+def test_a_repeat_is_answered_from_memory(world: World) -> None:
+    key = world.new_key()
+    first, second = world.chat(key, "reusing"), world.chat(key, "reusing")
+    assert second.status_code == 200
+    assert second.json() == first.json()
+    assert "x-gateway-reused" not in first.headers
+    assert second.headers["x-gateway-reused"] == "true"
+    assert len(world.primary.calls) == 1
+    repeat, original = world.ledger()
+    assert (repeat["outcome"], repeat["status"], repeat["cost_usd"]) == ("reused", 200, 0)
+    assert original["cost_usd"] > 0
+    assert world.keys()[0]["saved_usd"] == original["cost_usd"]
+    assert world.keys()[0]["spent_usd"] == original["cost_usd"]
+
+
+def test_reuse_is_off_by_default(world: World) -> None:
+    key = world.new_key()
+    world.chat(key), world.chat(key)
+    assert len(world.primary.calls) == 2
+
+
+def test_keys_do_not_share_answers(world: World) -> None:
+    world.chat(world.new_key(), "reusing")
+    assert "x-gateway-reused" not in world.chat(world.new_key(), "reusing").headers
+    assert len(world.primary.calls) == 2
+
+
+def test_streams_and_tools_are_not_reused(world: World) -> None:
+    key = world.new_key()
+    tools = [{"type": "function", "function": {"name": "f", "parameters": {}}}]
+    for _ in range(2):
+        read_stream(world, key, "reusing")
+        world.chat(key, "reusing", tools=tools)
+    assert len(world.primary.calls) == 4
+
+
+def test_cut_off_answers_are_not_reused(world: World) -> None:
+    message = {"role": "assistant", "content": "Hel"}
+    world.primary.raw_reply = {"choices": [{"index": 0, "message": message, "finish_reason": "length"}]}
+    key = world.new_key()
+    world.chat(key, "reusing"), world.chat(key, "reusing")
+    assert len(world.primary.calls) == 2
+
+
+def test_a_fallback_answer_is_not_reused(world: World) -> None:
+    key = world.new_key()
+    world.primary.statuses = [401]
+    assert world.chat(key, "reusing").headers["x-gateway-deployment"] == "backup"
+    assert world.chat(key, "reusing").headers["x-gateway-deployment"] == "primary"
+
+
+def test_a_repeat_works_when_the_budget_is_gone(world: World) -> None:
+    key = world.new_key(monthly_budget_usd=0.25)
+    assert world.chat(key, "reusing").status_code == 200
+    while world.chat(key, "primary-only").status_code == 200:
+        pass
+    assert world.chat(key, "reusing", temperature=0.5).status_code == 402
+    assert world.chat(key, "reusing").headers["x-gateway-reused"] == "true"
+
+
+def test_a_repeat_counts_towards_the_request_limit(world: World) -> None:
+    key = world.new_key(requests_per_minute=2)
+    assert [world.chat(key, "reusing").status_code for _ in range(3)] == [200, 200, 429]
+
+
+def test_a_repeat_uses_none_of_the_token_limit(world: World) -> None:
+    world.primary.words = ["word "] * 300
+    key = world.new_key(tokens_per_minute=1200)  # the answer leaves too little for another like it
+    assert world.chat(key, "reusing").status_code == 200
+    assert world.chat(key, "reusing", temperature=0.5).status_code == 429
+    assert world.chat(key, "reusing").headers["x-gateway-reused"] == "true"
+
+
+def test_a_revoked_key_gets_nothing_from_memory(world: World) -> None:
+    key = world.new_key()
+    world.chat(key, "reusing")
+    world.admin("DELETE", f"/keys/{world.keys()[0]['id']}")
+    assert world.chat(key, "reusing").status_code == 401
+
+
+def test_an_older_version_can_still_write(tmp_path: Path) -> None:
+    """Going back to the previous release has to work on a database this one has used."""
+    path = str(tmp_path / "gateway.db")
+    store = Store(path)
+    key_id, _ = store.create_key("old")
+    store.close()
+    with sqlite3.connect(path) as db:
+        values = ("r1", key_id, "2026-12-20", "smart", None, 200, "ok", "[]", 1, 1, 0, 0, 1)
+        db.execute("INSERT INTO requests VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", values)
+    db.close()

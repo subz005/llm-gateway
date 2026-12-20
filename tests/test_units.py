@@ -11,10 +11,11 @@ import pytest
 from pydantic import ValidationError
 
 from llm_gateway.breaker import CircuitBreaker
-from llm_gateway.config import Deployment, GatewayConfig, load_config
+from llm_gateway.config import Deployment, GatewayConfig, Route, load_config
 from llm_gateway.errors import GatewayError
 from llm_gateway.limits import Lockout, RateLimiter
 from llm_gateway.providers.base import parse_retry_after
+from llm_gateway.reuse import Answer, AnswerCache, fingerprint
 from llm_gateway.schemas import ChatRequest
 from llm_gateway.store import ApiKey, RequestRecord, Store
 
@@ -318,3 +319,71 @@ def test_input_estimate_is_above_a_typical_count() -> None:
     text = "The quick brown fox jumps over the lazy dog. " * 100  # 10 tokens a sentence
     request = ChatRequest.model_validate({"model": "m", "messages": [{"role": "user", "content": text}]})
     assert 1000 < request.estimated_input_tokens() < 2000
+
+
+# Reusing answers
+
+
+def ask(text: str = "Hi", **options: Any) -> ChatRequest:
+    return ChatRequest.model_validate(
+        {"model": "smart", "messages": [{"role": "user", "content": text}], **options}
+    )
+
+
+def answer(size: int = 1) -> Answer:
+    return Answer("primary", b"x" * size, 5)
+
+
+def test_only_the_same_request_from_the_same_key_matches() -> None:
+    first = fingerprint("key_a", ask())
+    assert fingerprint("key_a", ask()) == first
+    others = [
+        fingerprint("key_b", ask()),
+        fingerprint("key_a", ask("Hello")),
+        fingerprint("key_a", ask(temperature=0.5)),
+        fingerprint("key_a", ask(max_tokens=5)),
+        fingerprint("key_a", ask(model="other")),
+    ]
+    assert len({first, *others}) == 6
+
+
+def test_answers_are_forgotten_on_time() -> None:
+    clock = Clock()
+    cache = AnswerCache(clock=clock)
+    cache.put("a", answer(), seconds=60)
+    clock.now += 59
+    assert cache.get("a") == answer()
+    clock.now += 1
+    assert cache.get("a") is None
+
+
+def test_the_least_recently_used_answer_makes_room() -> None:
+    cache = AnswerCache(max_bytes=25)
+    cache.put("a", answer(10), 60)
+    cache.put("b", answer(10), 60)
+    cache.get("a")
+    cache.put("c", answer(10), 60)
+    assert cache.get("a") and cache.get("c")
+    assert cache.get("b") is None
+
+
+def test_replacing_an_answer_frees_the_old_one() -> None:
+    cache = AnswerCache(max_bytes=25)
+    for _ in range(5):
+        cache.put("a", answer(10), 60)
+    cache.put("b", answer(10), 60)
+    assert cache.get("a") and cache.get("b")
+
+
+def test_an_answer_that_cannot_fit_is_not_kept() -> None:
+    cache = AnswerCache(max_bytes=25)
+    cache.put("small", answer(10), 60)
+    cache.put("big", answer(26), 60)
+    assert cache.get("big") is None
+    assert cache.get("small")
+
+
+@pytest.mark.parametrize("seconds", [0, 86_401])
+def test_reuse_time_has_limits(seconds: int) -> None:
+    with pytest.raises(ValidationError):
+        Route(deployments=["a"], reuse_answers_for_s=seconds)

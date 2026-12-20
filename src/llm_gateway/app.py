@@ -28,6 +28,7 @@ from .errors import GatewayError, ProviderError
 from .limits import Lockout, RateLimiter
 from .metrics import Metrics
 from .providers import Provider, build_provider
+from .reuse import Answer, AnswerCache, fingerprint
 from .router import OpenStream, Router, Trace
 from .schemas import ChatRequest
 from .store import ApiKey, RequestRecord, Reservation, Store
@@ -61,6 +62,7 @@ class Gateway:
         self.providers = providers
         self.limiter = RateLimiter()
         self.metrics = Metrics()
+        self.answers = AnswerCache()
         self.router = Router(config, providers, self.metrics, sleep)
 
 
@@ -78,6 +80,31 @@ class Call:
         self._held_tokens = 0
         self._reservation: Reservation | None = None
         self._finished = False
+        self._cost_nano = 0
+
+    @property
+    def _reuse_seconds(self) -> int | None:
+        """How long this request's answer may be reused, or None when it may not be."""
+        if self.request.stream or "tools" in self.request.needs():
+            return None
+        return self._gateway.config.routes[self.request.model].reuse_answers_for_s
+
+    def reuse(self) -> Answer | None:
+        """An earlier answer to this very request. It costs nothing, so only the request limit applies."""
+        if self._reuse_seconds is None:
+            return None
+        answer = self._gateway.answers.get(fingerprint(self._key.id, self.request))
+        if answer:
+            self._gateway.limiter.acquire(self._key.id, self._key.rpm, None, 0)
+        return answer
+
+    def keep(self, deployment: str, body: dict[str, Any], content: bytes) -> None:
+        """Remember the answer, if it is complete and came from the deployment the route prefers."""
+        preferred = self._gateway.router.candidates(self.request)[0]
+        complete = body["choices"][0].get("finish_reason") == "stop"
+        if self._reuse_seconds and complete and deployment == preferred:
+            answer = Answer(deployment, content, self._cost_nano)
+            self._gateway.answers.put(fingerprint(self._key.id, self.request), answer, self._reuse_seconds)
 
     def admit(self) -> list[str]:
         """Check limits and budget, reserve the worst case, and return the deployments to try."""
@@ -108,6 +135,7 @@ class Call:
         deployment: str | None = None,
         usage: object = None,
         output_text_length: int = 0,
+        saved_nano: int = 0,
     ) -> None:
         if self._finished:
             return
@@ -119,6 +147,7 @@ class Call:
             estimated = exact is None
             tokens_in, tokens_out = exact or (self._input_estimate, output_text_length // 3 + 1)
             cost = self._gateway.config.deployments[deployment].cost_nano(tokens_in, tokens_out)
+        self._cost_nano = cost
 
         self._gateway.limiter.adjust_tokens(self._key.id, self._held_tokens - tokens_in - tokens_out)
         seconds = time.perf_counter() - self._started
@@ -137,6 +166,7 @@ class Call:
                 usage_estimated=estimated,
                 cost_nano=cost,
                 latency_ms=round(seconds * 1000),
+                saved_nano=saved_nano,
             ),
         )
         metrics = self._gateway.metrics
@@ -278,6 +308,10 @@ async def chat_completions(request: Request, gateway: GatewayDep, key: KeyDep) -
 
     call = Call(gateway, key, chat)
     try:
+        if answer := call.reuse():
+            call.finish(200, "reused", saved_nano=answer.cost_nano)
+            headers = {**call.headers(answer.deployment), "x-gateway-reused": "true"}
+            return Response(answer.body, media_type="application/json", headers=headers)
         names = call.admit()
         if chat.stream:
             stream = await gateway.router.open_stream(chat, names, call.trace)
@@ -292,7 +326,9 @@ async def chat_completions(request: Request, gateway: GatewayDep, key: KeyDep) -
     call.finish(
         200, "ok", deployment, body.get("usage"), _output_length(body["choices"][0].get("message") or {})
     )
-    return JSONResponse(body, headers=call.headers(deployment))
+    response = JSONResponse(body, headers=call.headers(deployment))
+    call.keep(deployment, body, bytes(response.body))
+    return response
 
 
 @client_api.get("/v1/models")
@@ -356,6 +392,7 @@ async def list_keys(gateway: GatewayDep) -> list[dict[str, Any]]:
             "monthly_budget_usd": _dollars(k["budget_nano"]),
             "spent_usd": _dollars(k["spent_nano"]),
             "reserved_usd": _dollars(k["reserved_nano"]),
+            "saved_usd": _dollars(k["saved_nano"]),
             "created_at": k["created_at"],
             "revoked_at": k["revoked_at"],
         }

@@ -112,6 +112,7 @@ def world(
                 "smart": {"deployments": ["primary", "backup"]},
                 "thrifty": {"deployments": ["primary", "backup"], "downgrade_when_over_budget": True},
                 "primary-only": {"deployments": ["primary"]},
+                "reusing": {"deployments": ["primary", "backup"], "reuse_answers_for_s": 60},
                 "claude": {"deployments": ["claude"]},
                 "claude-then-backup": {"deployments": ["claude", "backup"]},
             },
