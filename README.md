@@ -130,7 +130,19 @@ provider, and some into needless switches to background threads. The database, t
 This is the gateway's own overhead. A real model takes seconds to answer, so one person won't notice the difference. What
 changes is how many requests one small machine can pass on.
 
-`python scripts/replay.py` works out what reusing answers would have saved on a chat log of your own.
+**What reusing answers saves** depends on how often people repeat themselves. `python scripts/replay.py` works it out for
+a chat log. On 172,403 real requests to ChatGPT from April and May 2023, priced at $0.75 and $4.50 per million tokens:
+
+| Answers kept for | Requests reused | Cost saved |
+|---|---|---|
+| 1 hour | 2.1% | 1.7% |
+| 24 hours | 3.3% | 2.0% |
+
+So in open-ended chat, exact repeats are rare and the saving is small. An app that gets the same questions over and over
+may save more, but that hasn't been measured here. The replay treats all requests as coming from one app and assumes the
+same settings throughout, since the log doesn't record them. The log is the first of 14 files of
+[WildChat-1M](https://huggingface.co/datasets/allenai/WildChat-1M) by the Allen Institute for AI (ODC-BY), and is not
+included here.
 
 ## Limits
 
