@@ -51,6 +51,7 @@ class FakeProvider:
     words: list[str] = field(default_factory=lambda: ["Hello", " there"])
     statuses: list[int] = field(default_factory=list)  # one per call; 200 once it runs out
     retry_after: str | None = None
+    location: str | None = None  # sent with every failure, to imitate a redirect
     delay: float = 0
     chunk_delay: float = 0
     break_after: int | None = None  # drop the connection after this many words
@@ -83,6 +84,8 @@ class FakeProvider:
         if status == 200:
             return body, None
         headers = {"retry-after": self.retry_after} if self.retry_after else {}
+        if self.location:
+            headers["location"] = self.location
         error = {"type": "error", "error": {"type": "api_error", "message": f"fake {status}"}}
         return body, JSONResponse(error, status_code=status, headers=headers)
 

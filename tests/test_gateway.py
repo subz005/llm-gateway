@@ -508,3 +508,20 @@ def test_dashboard_is_served_with_its_assets(world: World) -> None:
     for kind in ("js", "css"):
         assert world.client.get(f"/dashboard.{kind}").status_code == 200
     assert world.client.get("/dashboard.py").status_code == 404
+
+
+# Talking to providers
+
+
+def test_a_long_streamed_line_gets_through(world: World) -> None:
+    world.primary.words = ["x" * 200_000]
+    assert len(text_of(read_stream(world, world.new_key()))) == 200_000
+
+
+def test_redirects_are_not_followed(world: World) -> None:
+    world.primary.statuses = [307, 307]
+    world.primary.location = world.backup_url + "/v1/chat/completions"
+    response = world.chat(world.new_key())
+    assert response.headers["x-gateway-deployment"] == "backup"
+    assert "primary:http_307" in outcomes(world)
+    assert all("authorization" not in headers for headers in world.backup.headers)

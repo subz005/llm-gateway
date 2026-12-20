@@ -24,6 +24,7 @@ class World:
     client: httpx.Client
     url: str
     app: Any
+    backup_url: str
 
     def admin(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         headers = {"authorization": f"Bearer {ADMIN_KEY}"}
@@ -119,4 +120,4 @@ def world(
     app = create_app(config, ADMIN_KEY)
     server = servers(app)
     with httpx.Client(base_url=server.url, timeout=15) as client:
-        yield World(primary, backup, client, server.url, app)
+        yield World(primary, backup, client, server.url, app, backup_url)
