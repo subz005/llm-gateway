@@ -245,7 +245,8 @@ def describe(error: ValidationError | RequestValidationError) -> str:
 client_api = APIRouter()
 
 
-def _gateway(request: Request) -> Gateway:
+# These are async although they never wait: FastAPI runs plain functions in a thread, which costs more.
+async def _gateway(request: Request) -> Gateway:
     gateway: Gateway = request.app.state.gateway
     return gateway
 
@@ -253,7 +254,7 @@ def _gateway(request: Request) -> Gateway:
 GatewayDep = Annotated[Gateway, Depends(_gateway)]
 
 
-def _client_key(request: Request, gateway: GatewayDep) -> ApiKey:
+async def _client_key(request: Request, gateway: GatewayDep) -> ApiKey:
     key = gateway.store.find_key(_bearer(request))
     if key is None:
         raise GatewayError(401, "invalid_api_key", "Unknown or revoked API key.")
@@ -300,7 +301,7 @@ async def list_models(gateway: GatewayDep, key: KeyDep) -> dict[str, Any]:
     return {"object": "list", "data": [{"id": n, "object": "model", "owned_by": "gateway"} for n in names]}
 
 
-def _require_admin(request: Request) -> None:
+async def _require_admin(request: Request) -> None:
     expected: str = request.app.state.admin_key
     lockout: Lockout = request.app.state.lockout
     address = request.client.host if request.client else ""

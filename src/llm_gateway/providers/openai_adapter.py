@@ -4,27 +4,41 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncGenerator
+from contextlib import AbstractAsyncContextManager
 from typing import Any, Literal
 
-import httpx
+import aiohttp
 
 from ..config import Deployment
 from ..errors import ProviderError
 from ..schemas import ChatRequest
 from .base import Json, parse_retry_after
 
+_Reply = AbstractAsyncContextManager[aiohttp.ClientResponse]
+
 
 class OpenAIProvider:
     def __init__(self, deployment: Deployment) -> None:
         self._deployment = deployment
-        self._client = httpx.AsyncClient(
-            base_url=deployment.base_url or "",
-            timeout=httpx.Timeout(deployment.timeout_s, connect=5),
-            limits=httpx.Limits(max_connections=200, max_keepalive_connections=50),
-        )
+        self._url = (deployment.base_url or "").rstrip("/") + "/chat/completions"
+        self._session: aiohttp.ClientSession | None = None
 
     async def aclose(self) -> None:
-        await self._client.aclose()
+        if self._session:
+            await self._session.close()
+
+    def _post(self, payload: Json, headers: dict[str, str]) -> _Reply:
+        if self._session is None:  # it can only be created inside the running event loop
+            self._session = aiohttp.ClientSession(
+                connector=aiohttp.TCPConnector(limit=200),
+                cookie_jar=aiohttp.DummyCookieJar(),
+                timeout=aiohttp.ClientTimeout(
+                    total=None, sock_connect=5, sock_read=self._deployment.timeout_s
+                ),
+                trust_env=True,
+            )
+        # A redirect could lead the API key to another server, so it counts as a failure.
+        return self._session.post(self._url, json=payload, headers=headers, allow_redirects=False)
 
     def _headers(self) -> dict[str, str]:
         env = self._deployment.api_key_env
@@ -47,15 +61,14 @@ class OpenAIProvider:
     async def complete(self, request: ChatRequest, max_tokens: int) -> Json:
         headers = self._headers()
         try:
-            response = await self._client.post(
-                "chat/completions", json=self._payload(request, max_tokens), headers=headers
-            )
-        except httpx.HTTPError as error:
+            async with self._post(self._payload(request, max_tokens), headers) as response:
+                content = await response.read()
+        except (aiohttp.ClientError, TimeoutError) as error:
             raise ProviderError(_describe(error)) from error
-        if response.status_code != 200:
-            raise _status_error(response)
+        if response.status != 200:
+            raise _status_error(response, content)
         try:
-            body = response.json()
+            body = json.loads(content)
         except ValueError as error:
             raise ProviderError("the provider sent a reply that is not JSON", status=502) from error
         if not isinstance(body, dict) or not body.get("choices") or not _well_formed(body, "message"):
@@ -70,25 +83,34 @@ class OpenAIProvider:
         }
         headers = self._headers()
         try:
-            async with self._client.stream(
-                "POST", "chat/completions", json=payload, headers=headers
-            ) as response:
-                if response.status_code != 200:
-                    await response.aread()
-                    raise _status_error(response)
-                async for line in response.aiter_lines():
-                    if not line.startswith("data:"):
+            async with self._post(payload, headers) as response:
+                if response.status != 200:
+                    raise _status_error(response, await response.read())
+                async for line in _lines(response.content):
+                    if not line.startswith(b"data:"):
                         continue
-                    data = line.removeprefix("data:").strip()
-                    if data == "[DONE]":
+                    data = line.removeprefix(b"data:").strip()
+                    if data == b"[DONE]":
                         return
                     yield _parse_chunk(data)
-        except httpx.HTTPError as error:
+        except (aiohttp.ClientError, TimeoutError) as error:
             raise ProviderError(_describe(error)) from error
         raise ProviderError("the provider closed the stream before finishing")
 
 
-def _parse_chunk(data: str) -> Json:
+async def _lines(content: aiohttp.StreamReader) -> AsyncGenerator[bytes]:
+    """Split a stream into lines. aiohttp's own ``readline`` refuses long ones."""
+    unfinished = b""
+    async for part in content.iter_any():
+        unfinished += part
+        if b"\n" in part:
+            *lines, unfinished = unfinished.split(b"\n")
+            for line in lines:
+                yield line
+    yield unfinished
+
+
+def _parse_chunk(data: bytes) -> Json:
     try:
         chunk: Any = json.loads(data)
     except ValueError as error:
@@ -117,7 +139,7 @@ def _are_tool_calls(calls: Any) -> bool:
     )
 
 
-def _describe(error: httpx.HTTPError) -> str:
+def _describe(error: Exception) -> str:
     return f"{type(error).__name__}: {error}" if str(error) else type(error).__name__
 
 
@@ -128,13 +150,13 @@ def _message(body: Any) -> str:
     return str(error or "")[:500]
 
 
-def _status_error(response: httpx.Response) -> ProviderError:
+def _status_error(response: aiohttp.ClientResponse, content: bytes) -> ProviderError:
     try:
-        detail = _message(response.json())
+        detail = _message(json.loads(content))
     except ValueError:
         detail = ""
     return ProviderError(
-        detail or f"HTTP {response.status_code}",
-        status=response.status_code,
+        detail or f"HTTP {response.status}",
+        status=response.status,
         retry_after=parse_retry_after(response.headers.get("retry-after")),
     )

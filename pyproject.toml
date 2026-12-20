@@ -10,9 +10,9 @@ readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
 dependencies = [
+  "aiohttp>=3.13,<4",
   "anthropic>=2.23,<3",
   "fastapi>=0.168,<1",
-  "httpx>=0.29,<1",
   "httpx2>=2.18,<3",
   "prometheus-client>=0.27,<1",
   "pydantic>=2.14,<3",
@@ -23,6 +23,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
+  "httpx>=0.29,<1",
   "mypy>=2.5,<3",
   "pytest>=9,<10",
   "pytest-xdist>=3,<4",
